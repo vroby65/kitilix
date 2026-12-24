@@ -1,6 +1,6 @@
 # Kitilix
 
-[English](https://github.com/vroby65/kitilix/tree/main) · [Release](https://github.com/vroby65/kitilix/releases/latest)
+[English](https://github.com/vroby65/kitilix/tree/main) · [Release](https://github.com/vroby65/kitilix/releases/tag/v0.2.0-it)
 
 Kitilix è un terminale Linux con barra strumenti, schede e pannelli nella stessa
 finestra di Kitty. Usa Kitty 0.51.0 per rendering OpenGL, PTY, input e
@@ -8,7 +8,7 @@ protocollo grafico.
 
 ## Eseguibile Linux
 
-Scarica [kitilix-linux-x86_64-it](https://github.com/vroby65/kitilix/releases/latest/download/kitilix-linux-x86_64-it)
+Scarica [kitilix-linux-x86_64-it](https://github.com/vroby65/kitilix/releases/download/v0.2.0-it/kitilix-linux-x86_64-it)
 per Linux x86-64 e Xorg. Il rilascio contiene un singolo eseguibile ELF.
 
 ```bash
@@ -20,7 +20,7 @@ Il file include Kitty, `kitten`, Python, font e shader. Il runtime si
 estrae in una directory privata sotto `TMPDIR` (per impostazione
 predefinita `/tmp`) e viene rimosso all'uscita. All’avvio servono Bash,
 GNU tar e le librerie grafiche del sistema. Il file è compilato e
-collaudato su Mint 22.3 con glibc 2.39.
+collaudato su Mint 27 con glibc 2.43 e include Python 3.14.4.
 
 Le impostazioni personali si trovano in `~/.config/kitilix/`, oppure
 sotto `XDG_CONFIG_HOME` se impostata. Comprendono `kitty.conf`,
@@ -52,8 +52,8 @@ Sono disponibili gli stessi argomenti per `run.sh` e per l’eseguibile.
 
 ### Dipendenze
 
-Linux Mint 22.3 su x86_64 e X11 è la piattaforma collaudata. Per compilare servono
-Python 3.12 con gli header, GCC, pkg-config, gli strumenti base Debian e le
+Linux Mint 27 su x86_64 e X11 è la piattaforma collaudata. Per compilare servono
+Python 3.12 o successivo con gli header (build verificata con Python 3.14), GCC, pkg-config, gli strumenti base Debian e le
 librerie di sviluppo elencate qui con i nomi Debian/Ubuntu/Mint.
 
 ```text
@@ -67,21 +67,30 @@ libxinerama-dev libxkbcommon-x11-dev libgl1-mesa-dev
 Per l’avvio serve una sessione Xorg con OpenGL funzionante. La
 compilazione usa gli shader, il font dei simboli e `kitten` della stessa
 release ufficiale. I pacchetti di sistema vanno gestiti separatamente.
+Il menu contestuale richiede anche il Python di sistema con `python3-gi`
+e `gir1.2-gtk-3.0`, già presenti su Linux Mint MATE.
 
 ## Interfaccia
 
-Passa il mouse sulle icone per leggere l'azione. Da sinistra trovi
-**Miniature**, **Nuova scheda** e **Disposizioni**. Seguono Nuovo terminale,
-i due comandi di suddivisione, Chiudi pannello, Massimizza o ripristina
-pannello, Salva layout e Preferenze. La **× all’estrema destra** chiude
-la scheda attiva con i suoi pannelli.
+Passa il mouse sulle icone per leggere l'azione. A sinistra, il contatore
+delle schede apre le **Miniature**, il **+** crea una scheda e le due
+icone accanto dividono il terminale. Al centro appare il titolo della
+scheda attiva. Partendo da destra, trovi **Chiudi**, **Massimizza o
+ripristina**, **Minimizza** e il **menu della sessione**. Un secondo clic
+su Massimizza ripristina le dimensioni precedenti. Il menu contiene
+Nuovo terminale, Disposizioni dei pannelli, Salva layout e Preferenze.
+Kitilix parte senza la cornice del gestore finestre. Su MATE puoi
+spostare la finestra con **Alt + trascinamento** e ridimensionarla con
+**Alt + trascinamento col tasto destro**.
 
 - **Suddivisioni e disposizioni.** Trascina il separatore di due pannelli.
-  Il pulsante delle disposizioni offre Suddivisioni, Affiancati,
+  La voce Disposizioni dei pannelli offre Suddivisioni, Affiancati,
   Sovrapposti, Griglia e Un solo pannello. Con quattro pannelli la griglia
   ha due righe e due colonne. Cambiare disposizione mantiene le sessioni.
+  **Ctrl+Shift+F11** massimizza o ripristina il pannello attivo.
 - **Schede e pannelli.** Clicca una scheda per attivarla, fai doppio clic
-  per rinominarla e trascinala sulla barra per riordinarla. Trascina
+  per rinominarla e trascinala sulla barra per riordinarla. Usa la **×**
+  a destra di ciascuna scheda o pannello per chiuderlo. Trascina
   l'intestazione di un pannello su un altro pannello o sulla scheda di
   destinazione. Per spostarlo da tastiera, usa `Ctrl+Shift+F` /
   `Ctrl+Shift+B`. `Ctrl+Shift+←` / `Ctrl+Shift+→` cambiano scheda.
@@ -95,7 +104,16 @@ la scheda attiva con i suoi pannelli.
   `kitty.conf`. Per impostare una dimensione permanente usa `font_size`
   in quel file.
 - **Input e shell.** `Ctrl+Shift+C` copia la selezione e
-  `Ctrl+Shift+V` incolla. Kitty usa la shell dell'utente. Puoi scegliere
+  `Ctrl+Shift+V` incolla. Il clic destro apre il menu **Copia**, **Incolla**
+  e **Seleziona tutto** nel pannello cliccato. In cima trovi due pulsanti:
+  a sinistra la divisione verticale (pannelli affiancati), a destra quella
+  orizzontale (pannelli sovrapposti), mantenendo la cartella del pannello.
+  Le icone usano gli stessi simboli e font della toolbar.
+  Copia è disabilitato senza
+  selezione; Seleziona tutto include la cronologia disponibile. Il menu
+  segue il tema del desktop e si chiude con Esc o un clic esterno.
+  Nelle applicazioni che catturano il mouse usa **Maiusc + clic destro**.
+  Kitty usa la shell dell'utente. Puoi scegliere
   esplicitamente `shell fish` o `shell /bin/bash` in `kitty.conf`.
 
 ## Configurazione e ripristino
@@ -128,9 +146,11 @@ XDG_DATA_HOME="$PWD/.build/install-test" ./install.sh
 TMPDIR="$PWD/.build/tmp" xvfb-run -a python3 tests/benchmark.py
 ```
 
-Il collaudo richiede `xvfb`, `xauth`, `xdotool`, `xclip` e
+Il collaudo richiede `xvfb`, `xauth`, `xdotool`, `xclip`, `xprop`, `xkbcomp` e
 `python3-pil`. Compila Kitilix, apre un display X11 isolato e usa input
-X11 e screenshot reali. La modalità `images` verifica i pixel di PNG e
+X11 e screenshot reali. Se `marco` è installato, verifica anche
+massimizzazione, ripristino, ridimensionamento e minimizzazione. La
+modalità `images` verifica i pixel di PNG e
 JPEG dopo resize, split, cambio scheda e scroll, oltre alle miniature delle
 schede attiva e inattiva.
 `fish`, se disponibile, viene provata nel test completo.

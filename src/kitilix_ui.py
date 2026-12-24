@@ -2,39 +2,67 @@
 """Chrome drawn on Kitty screens alongside the upstream terminal surfaces."""
 import math
 import os
+import subprocess
 import weakref
 from pathlib import Path
+from tempfile import TemporaryFile
 
+from .conf.utils import KeyAction
 from .constants import defconf
 from .fast_data_types import (
-    DECAWM, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, GLFW_RELEASE, Screen, TOP_EDGE,
-    add_timer, capture_kitilix_tab, get_boss, get_options, remove_timer, set_kitilix_sidebar_data,
-    set_kitilix_sidebar_image, set_kitilix_sidebar_visible, truncate_point_for_length,
+    DECAWM, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, GLFW_RELEASE, Face, Screen, TOP_EDGE,
+    WINDOW_MAXIMIZED, WINDOW_MINIMIZED, add_timer, capture_kitilix_tab, change_os_window_state,
+    current_fonts, get_boss, get_options, get_os_window_geometry, remove_timer, set_kitilix_sidebar_data,
+    set_kitilix_sidebar_image, set_kitilix_sidebar_visible, toggle_maximized, truncate_point_for_length,
     viewport_for_window, wakeup_main_loop, wcswidth,
 )
 from .kitilix_session import LAYOUT, PREFERENCES, panes, preferences, save_layout, write_json
 from .rgb import to_color
 
-TOOLBAR = (
-    ("\uf03e", "Mostra / nascondi le miniature delle schede", "sidebar"),
-    ("\uf24d", "Nuova scheda", "tab"),
-    ("\uf00a", "Scegli disposizione dei pannelli", "layout"),
-    ("\uf067", "Nuovo terminale", "new"),
-    ("\uf0db", "Divisore verticale · pannelli affiancati", "vertical"),
-    ("⊟", "Divisore orizzontale · pannelli sovrapposti", "horizontal"),
-    ("−", "Chiudi pannello", "close"),
-    ("\uf2d0", "Massimizza / ripristina pannello", "zoom"),
-    ("\uf0c7", "Salva layout", "save"),
-    ("⚙︎", "Preferenze", "preferences"),
+TOOLBAR_LEFT = (
+    ("sidebar", "▾", "Mostra / nascondi le miniature delle schede"),
+    ("tab", "+", "Nuova scheda"),
+    ("vertical", "\uf0db", "Divisore verticale · pannelli affiancati"),
+    ("horizontal", "⊟", "Divisore orizzontale · pannelli sovrapposti"),
 )
-CLOSE_TAB = ("×", "Chiudi scheda", "close-tab")
+TOOLBAR_RIGHT = (
+    ("menu", "\uf0c9", "Menu della sessione"),
+    ("minimize", "−", "Minimizza finestra"),
+    ("maximize", "\uf2d0", "Massimizza / ripristina finestra"),
+    ("close-os", "×", "Chiudi finestra"),
+)
+TOOLBAR_TIPS = {action: tip for action, _, tip in TOOLBAR_LEFT + TOOLBAR_RIGHT}
 
 BASE = 0x222B35
+BUTTON = 0x2F3946
 SIDE = 0x1D2731
 TEXT = 0xE5EEF4
 MUTED = 0xAAC0CA
 TEAL = 0x77DFD1
 HIGHLIGHT = 0x33525A
+CLOSE_FG = 0xF3ADB1
+CLOSE_CELLS = 2
+TOOLBAR_ROWS = 2
+
+
+def toolbar_buttons(columns):
+    gap = int(columns >= 46)
+    width = 4 if gap else 3 if columns >= 24 else 2
+    left, right = [], []
+    right_start = columns - len(TOOLBAR_RIGHT) * (width + gap)
+    for i, (action, icon, _) in enumerate(TOOLBAR_RIGHT):
+        start = right_start + i * (width + gap)
+        if start >= 0:
+            right.append((action, icon, start, width))
+
+    start = gap
+    for action, icon, _ in TOOLBAR_LEFT:
+        size = 9 if action == "sidebar" and gap else width
+        if start + size > right_start:
+            break
+        left.append((action, icon, start, size))
+        start += size + (gap if action != "sidebar" else 0)
+    return left, right
 
 
 def cell_text(text, width):
@@ -55,6 +83,21 @@ def draw(screen, row, column, text, fg=TEXT, bg=BASE, bold=False):
     screen.draw(cell_text(text, screen.columns - column))
 
 
+def draw_close_button(screen, column, bg):
+    cursor = screen.cursor
+    style = cursor.fg, cursor.bg, cursor.bold, cursor.italic
+    draw(screen, cursor.y, column, " ×", CLOSE_FG, bg, bold=True)
+    cursor.fg, cursor.bg, cursor.bold, cursor.italic = style
+
+
+def draw_toolbar_label(screen, column, text, fg, bg, width=0, numerator=3, denominator=4, bold=False):
+    cursor = screen.cursor
+    cursor.x, cursor.y = column, 0
+    cursor.fg, cursor.bg = (fg << 8) | 2, (bg << 8) | 2
+    cursor.bold, cursor.italic = bold, False
+    screen.draw_kitilix_label(text, width, numerator, denominator)
+
+
 def install_watchers():
     from .window import global_watchers
 
@@ -66,6 +109,8 @@ class Chrome:
         self.manager = weakref.proxy(manager)
         self.os_window_id = manager.os_window_id
         self.hover = self.tooltip_timer = self.pressed = None
+        self.close_press = None
+        self.context_menu = None
         self.tip = self.status = ""
         self.status_timer = None
         self.scroll_offset = 0
@@ -83,6 +128,8 @@ class Chrome:
         set_kitilix_sidebar_visible(self.os_window_id, self.show_sidebar)
 
     def destroy(self):
+        if self.context_menu is not None:
+            self.context_menu.terminate()
         for timer in (self.tooltip_timer, self.status_timer, self.preview_timer):
             if timer is not None:
                 remove_timer(timer)
@@ -122,7 +169,7 @@ class Chrome:
     def show_tooltip(self, _timer):
         self.tooltip_timer = None
         if self.hover is not None:
-            self.tip = (*TOOLBAR, CLOSE_TAB)[self.hover][1]
+            self.tip = TOOLBAR_TIPS[self.hover]
             self.refresh()
 
     def pointer_left(self):
@@ -154,9 +201,6 @@ class Chrome:
             self.sidebar_dirty = True
             set_kitilix_sidebar_data(self.os_window_id, s, 0, central.top, central.left, central.top + lines * cell_height)
 
-    def button_width(self):
-        return 3 if self.manager.tab_bar.screen.columns >= 3 * (len(TOOLBAR) + 1) + 1 else 2
-
     def update(self):
         bar = self.manager.tab_bar
         if bar.laid_out_once and bar.tab_bar_edge == TOP_EDGE:
@@ -165,23 +209,52 @@ class Chrome:
             self.update_sidebar()
 
     def draw_toolbar(self, screen):
-        width = self.button_width()
-        close_column = screen.columns - width
-        draw(screen, 0, 0, " " * screen.columns)
-        for index, (icon, _, action) in enumerate(TOOLBAR):
-            if (index + 1) * width > close_column - 1:
-                break
-            enabled = action == "sidebar" and self.show_sidebar
-            draw(screen, 0, index * width, (" " if width == 3 else "") + icon + " ",
-                 TEAL if enabled or index == self.hover else TEXT,
-                 HIGHLIGHT if enabled or index == self.hover else BASE)
-        text_column = width * len(TOOLBAR) + 2
-        if (text := self.status or self.tip) and text_column < close_column - 1:
-            draw(screen, 0, text_column, cell_text(text, close_column - 1 - text_column), TEAL, HIGHLIGHT)
-        if close_column > 0:
-            draw(screen, 0, close_column - 1, "│", MUTED)
-        draw(screen, 0, close_column, (" " if width == 3 else "") + CLOSE_TAB[0] + " ",
-             TEXT if self.hover == len(TOOLBAR) else 0xF3ADB1, 0x843E48 if self.hover == len(TOOLBAR) else BASE)
+        left, right = toolbar_buttons(screen.columns)
+        for row in range(TOOLBAR_ROWS):
+            draw(screen, row, 0, " " * screen.columns)
+        tab = self.manager.active_tab
+        for action, icon, start, width in left + right:
+            highlighted = action == self.hover or (action == "sidebar" and self.show_sidebar)
+            fg, bg = (TEAL, HIGHLIGHT) if highlighted else (TEXT, BUTTON)
+            if action == "close-os":
+                fg, bg = (TEXT, 0x843E48) if highlighted else (CLOSE_FG, BUTTON)
+            elif action == "maximize":
+                geometry = get_os_window_geometry(self.os_window_id)
+                if geometry and geometry["state"] == WINDOW_MAXIMIZED:
+                    icon = "\uf2d2"
+            for row in range(TOOLBAR_ROWS):
+                draw(screen, row, start, " " * width, fg, bg)
+            if action == "sidebar" and width == 9 and tab is not None:
+                count = cell_text(f"{self.manager.active_tab_idx + 1} / {len(self.manager)}", 6)
+                draw_toolbar_label(screen, start, count, fg, bg, 3, 1, 2)
+                draw_toolbar_label(screen, start + 6, icon, fg, bg, 1)
+            else:
+                draw_toolbar_label(screen, start + (width - 2) // 2, icon, fg, bg, 1)
+
+        left_inset = left[-1][2] + left[-1][3] + 1 if left else 0
+        right_inset = screen.columns - right[0][2] + 1 if right else 0
+        text_width = screen.columns - 2 * max(left_inset, right_inset)
+        if text_width >= 2:
+            message = self.status or self.tip
+            title = f"Kitilix · {tab.effective_title}" if tab is not None else "Kitilix"
+            remaining = text_width - text_width % 2
+            text = cell_text(message or title, remaining)
+            labels = []
+            # Kitty supports seven cells per label before applying the 2-row scale.
+            while text and remaining:
+                if remaining <= 14:
+                    part, text = cell_text(text, remaining), ""
+                else:
+                    end = truncate_point_for_length(text, 14)
+                    part, text = text[:end], text[end:]
+                width = (wcswidth(part) + 1) // 2
+                labels.append((part, width))
+                remaining -= 2 * width
+            column = screen.columns // 2 - sum(width for _, width in labels)
+            for part, width in labels:
+                draw_toolbar_label(screen, column, part, TEAL if message else TEXT, BASE,
+                                   width, 1, 2, bold=not message)
+                column += 2 * width
         screen.cursor.fg = screen.cursor.bg = 0
         screen.cursor.y = screen.lines - 1
 
@@ -289,22 +362,14 @@ class Chrome:
             target = ("preview", 0) if row == 1 else ("focus-tab", self.sidebar_rows.get(row, 0))
         else:
             bar = self.manager.tab_bar
-            if not bar.contains(x, y) or y >= bar.window_geometry.top + bar.cell_height:
+            if not bar.contains(x, y) or y >= bar.window_geometry.top + TOOLBAR_ROWS * bar.cell_height:
                 self.pointer_left()
                 return
             column = (int(x) - bar.window_geometry.left) // bar.cell_width
-            width = self.button_width()
-            close_column = bar.screen.columns - width
-            index = column // width
-            if column >= close_column:
-                self.set_hover(len(TOOLBAR))
-                target = CLOSE_TAB[2], 0
-            elif index < len(TOOLBAR) and (index + 1) * width <= close_column - 1:
-                self.set_hover(index)
-                target = TOOLBAR[index][2], 0
-            else:
-                self.set_hover(None)
-                target = None
+            left, right = toolbar_buttons(bar.screen.columns)
+            target = next(((action, 0) for action, _, start, width in left + right
+                           if start <= column < start + width), None)
+            self.set_hover(target[0] if target else None)
         if button == GLFW_MOUSE_BUTTON_LEFT:
             if action == GLFW_PRESS:
                 self.pressed = target
@@ -312,6 +377,94 @@ class Chrome:
                 pressed, self.pressed = self.pressed, None
                 if target is not None and pressed == target:
                     self.activate(*target)
+
+    def close_mouse(self, x, y, action, in_tab_bar, window_id):
+        target = None
+        boss = get_boss()
+        bar = self.manager.tab_bar
+        if in_tab_bar and bar.contains(x, y):
+            column, row, _ = bar.cell_at(x, y)
+            for extent in bar.tab_extents:
+                if extent.y.start == row and extent.x.end - extent.close_width <= column < extent.x.end:
+                    target = "tab", extent.tab_id
+                    break
+        elif window_id and (window := boss.window_id_map.get(window_id)) is not None:
+            title = window._title_bar_screen
+            if title is not None:
+                g = title.geometry
+                close_start = g.left + (title.screen.columns - CLOSE_CELLS) * title.cell_width
+                if close_start <= x < g.right and g.top <= y < g.bottom:
+                    target = "pane", window_id
+        if action == GLFW_PRESS:
+            self.close_press = target
+            return target is not None
+        pressed, self.close_press = self.close_press, None
+        if pressed is not None and pressed == target:
+            element, ident = pressed
+            if element == "tab" and (tab := self.manager.tab_for_id(ident)) is not None:
+                boss.close_tab(tab)
+            elif element == "pane" and (window := boss.window_id_map.get(ident)) is not None:
+                boss.dispatch_action(KeyAction("close_window_with_confirmation", (True,)), window, "Mouse")
+        return pressed is not None
+
+    def open_context_menu(self, window):
+        fonts = current_fonts(self.os_window_id)
+        icons = []
+        for _, glyph, _ in TOOLBAR_LEFT[2:]:
+            face = next(face for face in (fonts["medium"], *fonts["symbol"], *fonts["fallback"])
+                        if face.has_codepoint(ord(glyph)))
+            icon = Face(path=face.path)
+            size = fonts["font_sz_in_pts"] * 1.5
+            icon.set_size(size, fonts["logical_dpi_x"], fonts["logical_dpi_y"])
+            pixels, width, height = icon.render_codepoint(ord(glyph), TEXT)
+            max_width = math.ceil(self.manager.tab_bar.cell_width * 1.5)
+            if width > max_width:
+                icon.set_size(size * max_width / width, fonts["logical_dpi_x"], fonts["logical_dpi_y"])
+                pixels, width, height = icon.render_codepoint(ord(glyph), TEXT)
+            icons.append(f"{width},{height},{pixels.hex()}")
+        result = TemporaryFile()
+        helper = Path(__file__).with_name("kitilix_menu.py")
+        try:
+            process = subprocess.Popen(
+                ("/usr/bin/python3", "-I", str(helper), str(int(window.has_selection())), *icons),
+                stdout=result, env={**os.environ, "GDK_BACKEND": "x11"},
+            )
+        except OSError:
+            result.close()
+            raise
+        self.context_menu = process
+        window_id = window.id
+
+        def selected(status, error):
+            if self.context_menu is process:
+                self.context_menu = None
+            process.returncode = status
+            with result:
+                result.seek(0)
+                action = result.read().decode().strip()
+            boss = get_boss()
+            target = boss.window_id_map.get(window_id)
+            if status or error or target is None:
+                return
+            if action in ("copy_to_clipboard", "paste_from_clipboard"):
+                boss.dispatch_action(KeyAction(action, ()), target, "Mouse")
+            elif action in ("vertical", "horizontal"):
+                boss.set_active_window(target)
+                self.activate(action)
+            elif action == "select_all":
+                screen = target.screen
+                target.finish_scroll_animation()
+                scrolled_by = screen.scrolled_by
+                target.scroll_home()
+                screen.start_selection(0, 0)
+                target.scroll_end()
+                screen.update_selection(screen.columns - 1, screen.lines - 1)
+                if screen.is_main_linebuf() and scrolled_by:
+                    screen.scroll(scrolled_by, True)
+                screen.mark_as_dirty()
+                self.refresh()
+
+        get_boss().monitor_pid(process.pid, selected)
 
     def activate(self, action, tab_id=0):
         boss = get_boss()
@@ -324,15 +477,12 @@ class Chrome:
             boss.new_window_with_cwd(f"!{location}")
         elif action == "tab":
             boss.new_tab_with_cwd()
-        elif action == "close":
-            boss.close_window_with_confirmation(ignore_shell=True)
-        elif action == "close-tab":
-            boss.close_tab(tab)
-        elif action == "zoom":
-            if tab.current_layout.name == "stack" and not tab._last_used_layout:
-                tab.goto_layout("splits")
-            else:
-                tab.toggle_layout("stack")
+        elif action == "close-os":
+            boss.confirm_os_window_close(self.os_window_id)
+        elif action == "maximize":
+            toggle_maximized(self.os_window_id)
+        elif action == "minimize":
+            change_os_window_state(WINDOW_MINIMIZED, self.os_window_id)
         elif action == "sidebar":
             self.show_sidebar = not self.show_sidebar
             set_kitilix_sidebar_visible(self.os_window_id, self.show_sidebar)
@@ -346,6 +496,11 @@ class Chrome:
         elif action == "preview":
             self.previews.clear()
             self.invalidate_sidebar()
+        elif action == "menu":
+            actions = {"n": "new", "d": "layout", "s": "save", "p": "preferences"}
+            boss.choose("Menu della sessione",
+                        lambda key: self.activate(actions[key]) if key in actions else None,
+                        "n:Nuovo terminale", "d:Disposizioni dei pannelli", "s:Salva layout", "p:Preferenze")
         elif action == "layout":
             layouts = {"s": "splits", "a": "horizontal", "v": "vertical", "g": "grid", "u": "stack"}
             boss.choose("Disposizione dei pannelli",

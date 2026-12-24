@@ -1,11 +1,18 @@
 diff --git a/kitty/boss.py b/kitty/boss.py
-index b488b2c..f13288d 100644
+index b488b2c..a4878f6 100644
 --- a/kitty/boss.py
 +++ b/kitty/boss.py
-@@ -1613,6 +1613,18 @@ def handle_tab_bar_mouse(self, os_window_id: int, x: float, y: float, button: in
+@@ -1613,6 +1613,29 @@ class Boss:
          if tm := self.os_window_map.get(os_window_id):
              tm.handle_tab_bar_mouse(x, y, button, modifiers, action)
  
++    @ac('mouse', 'Open the Kitilix context menu')
++    def kitilix_context_menu(self) -> None:
++        window = self.window_for_dispatch or self.active_window
++        if window is not None:
++            if tm := self.os_window_map.get(window.os_window_id):
++                tm.kitilix.open_context_menu(window)
++
 +    def handle_kitilix_mouse(self, os_window_id: int, x: float, y: float, button: int, action: int, sidebar: int) -> None:
 +        if tm := self.os_window_map.get(os_window_id):
 +            tm.kitilix.mouse(x, y, button, action, sidebar)
@@ -17,6 +24,10 @@ index b488b2c..f13288d 100644
 +    def handle_kitilix_scroll(self, os_window_id: int, delta: float) -> None:
 +        if tm := self.os_window_map.get(os_window_id):
 +            tm.kitilix.scroll(delta)
++
++    def handle_kitilix_close_mouse(self, os_window_id: int, x: float, y: float, action: int, in_tab_bar: int, window_id: int) -> bool:
++        tm = self.os_window_map.get(os_window_id)
++        return tm is not None and tm.kitilix.close_mouse(x, y, action, in_tab_bar, window_id)
 +
      def start_tab_drag(self, os_window_id: int, window_id: int, pixels: bytes, width: int, height: int) -> None:
          # A previous drag whose drop never reached _reset_drop_previews (failed transfer, dragged
@@ -72,7 +83,7 @@ index 3c705c6..3defc38 100644
          if restored is not None:
              try:
 diff --git a/kitty/mouse.c b/kitty/mouse.c
-index 4127bed..9ee55b4 100644
+index 4127bed..7af30a5 100644
 --- a/kitty/mouse.c
 +++ b/kitty/mouse.c
 @@ -1055,6 +1055,7 @@ typedef struct MouseRegion {
@@ -90,7 +101,7 @@ index 4127bed..9ee55b4 100644
 -        if ((tab_bar.left < central.left && w->mouse_x < central.left) || (tab_bar.right > central.right && w->mouse_x >= central.right) ||
 -            (tab_bar.top < central.top && w->mouse_y < central.top) || (tab_bar.bottom > central.bottom && w->mouse_y >= central.bottom))
 +        if (OPT(tab_bar_edge) == TOP_EDGE && tab_bar.bottom > tab_bar.top) {
-+            ans.in_kitilix_toolbar = w->mouse_y >= 0 && w->mouse_y < tab_bar.top + w->fonts_data->fcm.cell_height;
++            ans.in_kitilix_toolbar = w->mouse_y >= 0 && w->mouse_y < tab_bar.bottom - w->fonts_data->fcm.cell_height;
 +            ans.in_kitilix_sidebar = w->mouse_y >= central.top && w->mouse_y < central.bottom &&
 +                                    w->mouse_x >= 0 && w->mouse_x < central.left;
 +        }
@@ -111,7 +122,7 @@ index 4127bed..9ee55b4 100644
      if (global_state.redirect_mouse_handling || global_state.active_drag_in_window || global_state.tracked_drag_in_window) return;
      set_currently_hovered_window(0, modifiers, false);
  }
-@@ -1555,7 +1566,17 @@ mouse_event(const int button, int modifiers, int action) {
+@@ -1555,7 +1566,31 @@ mouse_event(const int button, int modifiers, int action) {
          call_boss(cancel_tab_bar_selection, "K", osw->id);
          tab_bar_selecting = false;
      }
@@ -119,6 +130,20 @@ index 4127bed..9ee55b4 100644
 +    if (osw->kitilix_toolbar_hover && !r.in_kitilix_toolbar) {
 +        osw->kitilix_toolbar_hover = false;
 +        call_boss(handle_kitilix_pointer_left, "K", osw->id);
++    }
++    if (osw->kitilix_close_pressed && button < 0) return;
++    if (button == GLFW_MOUSE_BUTTON_LEFT && (osw->kitilix_close_pressed ||
++        (((r.in_tab_bar && !r.in_kitilix_toolbar) || r.in_title_bar) &&
++         !tab_bar_selecting && !global_state.tab_being_dragged.id && !global_state.window_being_dragged.id))) {
++        RAII_PyObject(handled, PyObject_CallMethod(global_state.boss, "handle_kitilix_close_mouse", "KddiiK",
++            osw->id, osw->mouse_x, osw->mouse_y, action, r.in_tab_bar && !r.in_kitilix_toolbar,
++            r.in_title_bar && w ? w->id : (id_type)0));
++        osw->kitilix_close_pressed = handled == Py_True && action == GLFW_PRESS;
++        if (!handled) PyErr_Print();
++        if (handled == Py_True) {
++            set_mouse_cursor(mouse_cursor_shape = POINTER_POINTER);
++            return;
++        }
 +    }
 +    if ((r.in_kitilix_toolbar || r.in_kitilix_sidebar) && !tab_bar_selecting &&
 +        !global_state.tab_being_dragged.id && !global_state.window_being_dragged.id) {
@@ -130,7 +155,7 @@ index 4127bed..9ee55b4 100644
          handle_tab_bar_mouse(button, modifiers, action);
          // the event may have started or ended a selection
          if (tab_bar_selection_in_progress(osw)) set_mouse_cursor_when_dragging(osw->tab_bar_render_data.screen);
-@@ -1976,6 +1997,10 @@ scroll_event(const GLFWScrollEvent *ev) {
+@@ -1976,6 +2011,10 @@ scroll_event(const GLFWScrollEvent *ev) {
          set_os_window_mouse_position(osw, mouse_x, mouse_y);
      }
      MouseRegion r = mouse_region(false, true);
@@ -141,6 +166,36 @@ index 4127bed..9ee55b4 100644
      Window *w = r.window;
      if (!w && !r.in_tab_bar) {
          // fallback to last active window
+diff --git a/kitty/screen.c b/kitty/screen.c
+index adc25d7..a00499f 100644
+--- a/kitty/screen.c
++++ b/kitty/screen.c
+@@ -6076,6 +6076,17 @@ draw(Screen *self, PyObject *src) {
+     Py_RETURN_NONE;
+ }
+ 
++static PyObject *
++draw_kitilix_label(Screen *self, PyObject *args) {
++    const char *text;
++    Py_ssize_t size;
++    MultiCellCommand cmd = {.scale = 2, .vertical_align = 2, .horizontal_align = 2};
++    if (!PyArg_ParseTuple(args, "s#III", &text, &size, &cmd.width, &cmd.subscale_n, &cmd.subscale_d)) return NULL;
++    cmd.payload_sz = size;
++    screen_handle_multicell_command(self, &cmd, (const uint8_t *)text);
++    Py_RETURN_NONE;
++}
++
+ static PyObject *
+ apply_sgr(Screen *self, PyObject *src) {
+     if (!PyUnicode_Check(src)) {
+@@ -7737,6 +7748,7 @@ static PyMethodDef methods[] = {
+     METHODB(test_parse_written_data, METH_VARARGS),
+     METHODB(test_draw_overlay_line, METH_VARARGS),
+     METHODB(test_update_overlay_text, METH_VARARGS),
++    MND(draw_kitilix_label, METH_VARARGS)
+     METHODB(restore_scrollback, METH_O),
+     METHODB(cursor_prompt_line, METH_NOARGS),
+     MND(overlay_line_start, METH_NOARGS) MND(line_edge_colors, METH_NOARGS) MND(ime_text_around_cursor, METH_NOARGS) MND(line, METH_O)
 diff --git a/kitty/shaders.c b/kitty/shaders.c
 index 72c50ac..8702ccc 100644
 --- a/kitty/shaders.c
@@ -231,7 +286,7 @@ index 72c50ac..8702ccc 100644
  // the OSWindow is rendered into the back buffer and before the buffers
  // are swapped. If thumb_w or thumb_h are zero the are set to the corresponding
 diff --git a/kitty/state.c b/kitty/state.c
-index b7bca29..b88e41e 100644
+index b7bca29..e24b9b1 100644
 --- a/kitty/state.c
 +++ b/kitty/state.c
 @@ -311,6 +311,7 @@ add_os_window(void) {
@@ -251,7 +306,7 @@ index b7bca29..b88e41e 100644
      free(w->tabs);
      w->tabs = NULL;
      free_bgimage(&w->background_image.override, true);
-@@ -816,14 +819,18 @@ os_window_regions(const OSWindow *os_window, Region *central, Region *tab_bar) {
+@@ -816,14 +819,19 @@ os_window_regions(const OSWindow *os_window, Region *central, Region *tab_bar) {
          central->bottom = os_window->viewport_height;
          switch (OPT(tab_bar_edge)) {
              case TOP_EDGE: {
@@ -260,7 +315,8 @@ index b7bca29..b88e41e 100644
 +                unsigned bar_cells = os_window->viewport_width / MAX(1u, cell_width);
 +                if (os_window->kitilix_sidebar_visible && bar_cells >= 45)
 +                    central->left = MIN(30u, bar_cells / 3u) * cell_width;
-+                unsigned tab_bar_height = 2 * os_window->fonts_data->fcm.cell_height + margin_inner + margin_outer;
++                unsigned bar_height = 3 * os_window->fonts_data->fcm.cell_height;
++                unsigned tab_bar_height = bar_height + margin_inner + margin_outer;
                  central->top = tab_bar_height;
                  central->bottom = os_window->viewport_height;
                  central->top = MIN(central->top, central->bottom);
@@ -269,11 +325,11 @@ index b7bca29..b88e41e 100644
 +                tab_bar->left = 0;
                  tab_bar->right = central->right;
 -                tab_bar->bottom = tab_bar->top + os_window->fonts_data->fcm.cell_height;
-+                tab_bar->bottom = tab_bar->top + 2 * os_window->fonts_data->fcm.cell_height;
++                tab_bar->bottom = tab_bar->top + bar_height;
                  break;
              }
              case LEFT_EDGE: {
-@@ -1215,6 +1222,79 @@ PYWRAP1(set_tab_bar_render_data) {
+@@ -1215,6 +1223,79 @@ PYWRAP1(set_tab_bar_render_data) {
      Py_RETURN_NONE;
  }
  
@@ -353,7 +409,7 @@ index b7bca29..b88e41e 100644
  PYWRAP1(set_window_drag_overlay) {
      id_type os_window_id, tab_id, window_id;
      int quadrant;
-@@ -2210,6 +2290,10 @@ static PyMethodDef module_methods[] = {
+@@ -2210,6 +2291,10 @@ static PyMethodDef module_methods[] = {
      MW(reorder_tabs, METH_VARARGS),
      MW(set_borders_rects, METH_VARARGS),
      MW(set_tab_bar_render_data, METH_VARARGS),
@@ -365,7 +421,7 @@ index b7bca29..b88e41e 100644
      MW(set_window_render_data, METH_VARARGS),
      MW(set_window_drag_overlay, METH_VARARGS),
 diff --git a/kitty/state.h b/kitty/state.h
-index e038bdf..4457f51 100644
+index e038bdf..5577f52 100644
 --- a/kitty/state.h
 +++ b/kitty/state.h
 @@ -606,7 +606,8 @@ typedef struct OSWindow {
@@ -374,7 +430,7 @@ index e038bdf..4457f51 100644
      unsigned keep_rendering_till_swap;
 -    WindowRenderData tab_bar_render_data;
 +    WindowRenderData tab_bar_render_data, kitilix_sidebar_data;
-+    bool kitilix_sidebar_visible, kitilix_toolbar_hover;
++    bool kitilix_sidebar_visible, kitilix_toolbar_hover, kitilix_close_pressed;
      struct {
          color_type left, right;
      } tab_bar_edge_color;
@@ -387,19 +443,68 @@ index e038bdf..4457f51 100644
  void init_shader_animation_state(OSWindow *os_window);
  
 diff --git a/kitty/tab_bar.py b/kitty/tab_bar.py
-index 75edefa..d6d6718 100644
+index 75edefa..a72e498 100644
 --- a/kitty/tab_bar.py
 +++ b/kitty/tab_bar.py
-@@ -1033,7 +1033,7 @@ def layout(self) -> None:
+@@ -212,6 +212,7 @@ class SupSub:
+ class ExtraData:
+     prev_tab: TabBarData | None = None
+     next_tab: TabBarData | None = None
++    close_width: int = 0
+     # true if the draw_tab function is called just for layout. In such cases,
+     # if drawing is expensive the draw_tab function should avoid drawing and
+     # just move the cursor to its final position, as if drawing was performed.
+@@ -571,6 +572,13 @@ def draw_tab_with_slant(
+ def draw_tab_with_separator(
+     draw_data: DrawData, screen: Screen, tab: TabBarData, before: int, max_tab_length: int, index: int, is_last: bool, extra_data: ExtraData
+ ) -> int:
++    from .kitilix_ui import CLOSE_CELLS, TOOLBAR_ROWS, draw_close_button
++
++    if screen.lines == TOOLBAR_ROWS + 1 and tab.tab_id > 0 and max_tab_length > CLOSE_CELLS:
++        max_tab_length -= CLOSE_CELLS
++        close_width = CLOSE_CELLS
++    else:
++        close_width = 0
+     if draw_data.leading_spaces:
+         screen.draw(' ' * draw_data.leading_spaces)
+     draw_title(draw_data, screen, tab, index, max_tab_length)
+@@ -582,6 +590,9 @@ def draw_tab_with_separator(
+         screen.draw('…')
+     if trailing_spaces:
+         screen.draw(' ' * trailing_spaces)
++    if close_width and screen.cursor.x + close_width <= screen.columns:
++        draw_close_button(screen, screen.cursor.x, color_as_int(draw_data.tab_bg(tab)))
++        extra_data.close_width = close_width
+     end = screen.cursor.x
+     screen.cursor.bold = screen.cursor.italic = False
+     screen.cursor.fg = 0
+@@ -787,12 +798,14 @@ class TabExtent(NamedTuple):
+     tab_id: int
+     x: CellRange
+     y: CellRange = CellRange(0, 0)
++    close_width: int = 0
+ 
+     def shifted(self, x: int = 0, y: int = 0) -> 'TabExtent':
+         return TabExtent(
+             self.tab_id,
+             CellRange(self.x.start + x, self.x.end + x),
+             CellRange(self.y.start + y, self.y.end + y),
++            self.close_width,
+         )
+ 
+     def contains(self, x: int, y: int) -> bool:
+@@ -1033,7 +1046,9 @@ class TabBar:
          else:
              available_width = tab_bar.width - 2 * self.margin_width
              ncells = max(4, available_width // cell_width)
 -            s.resize(1, ncells)
-+            s.resize(2 if self.tab_bar_edge == TOP_EDGE else 1, ncells)
++            from .kitilix_ui import TOOLBAR_ROWS
++
++            s.resize(TOOLBAR_ROWS + 1 if self.tab_bar_edge == TOP_EDGE else 1, ncells)
              s.reset_mode(DECAWM)
              cell_area_width = ncells * cell_width
              available_width_for_left_margin = max(0, tab_bar.width - self.margin_width - cell_area_width)
-@@ -1116,6 +1116,7 @@ def cancel_selection(self) -> None:
+@@ -1116,6 +1131,7 @@ class TabBar:
  
      def update_horizontal(self, data: Sequence[TabBarData]) -> bool:
          s = self.screen
@@ -407,16 +512,23 @@ index 75edefa..d6d6718 100644
          last_tab = data[-1] if data else None
          ed = ExtraData()
          self.last_laid_out_tabs = data
-@@ -1129,7 +1130,7 @@ def draw_tab(i: int, tab: TabBarData, cell_ranges: list[TabExtent], max_tab_leng
+@@ -1123,13 +1139,14 @@ class TabBar:
+         def draw_tab(i: int, tab: TabBarData, cell_ranges: list[TabExtent], max_tab_length: int) -> None:
+             ed.prev_tab = data[i - 1] if i > 0 else None
+             ed.next_tab = data[i + 1] if i + 1 < len(data) else None
++            ed.close_width = 0
+             s.cursor.bg = as_rgb(self.draw_data.tab_bg(tab))
+             s.cursor.fg = as_rgb(self.draw_data.tab_fg(tab))
+             s.cursor.bold, s.cursor.italic = self.active_font_style if tab.is_active else self.inactive_font_style
              before = s.cursor.x
              end = self.draw_func(self.draw_data, s, tab, before, max_tab_length, i + 1, tab is last_tab, ed)
              s.cursor.bg = s.cursor.fg = 0
 -            cell_ranges.append(TabExtent(tab_id=tab.tab_id, x=CellRange(before, end)))
-+            cell_ranges.append(TabExtent(tab.tab_id, CellRange(before, end), CellRange(row, row)))
++            cell_ranges.append(TabExtent(tab.tab_id, CellRange(before, end), CellRange(row, row), ed.close_width))
              if not ed.for_layout and tab is not last_tab and s.cursor.x > s.columns - max_tab_lengths[i + 1]:
                  # Stop if there is no space for next tab
                  s.cursor.x = s.columns - 2
-@@ -1339,7 +1340,7 @@ def draw_drop_insert_marker(self) -> None:
+@@ -1339,7 +1356,7 @@ class TabBar:
                  s.draw('━' * s.columns)
          else:
              coordinate = extents[idx].x.start if idx < len(extents) else (extents[-1].x.end + 1 if extents else 0)
@@ -429,7 +541,7 @@ diff --git a/kitty/tabs.py b/kitty/tabs.py
 index d914d03..d574349 100644
 --- a/kitty/tabs.py
 +++ b/kitty/tabs.py
-@@ -64,6 +64,7 @@
+@@ -64,6 +64,7 @@ from .launch_wrapper import LaunchRequest, user_launch_request
  from .layout.base import DragOverlayMode, Layout
  from .layout.interface import all_layouts, create_layout_object_for, evict_cached_layouts
  from .progress import ProgressState
@@ -437,7 +549,7 @@ index d914d03..d574349 100644
  from .tab_bar import TabBar, TabBarData, WindowDropTarget, apply_title_template
  from .types import CloseEvent, DockSpec, WindowResizeDragData, ac
  from .typing_compat import EdgeLiteral, SessionTab, SessionType, TypedDict
-@@ -1648,6 +1649,7 @@ def __init__(self, os_window_id: int, args: CLIOptions, wm_class: str, wm_name:
+@@ -1648,6 +1649,7 @@ class TabManager:  # {{{
          self._os_window_docks_host: weakref.ReferenceType[Tab] | None = None
          # True when the windows of the OS window docks are in no tab, see park_os_window_docks()
          self._os_window_docks_parked = False
@@ -445,7 +557,7 @@ index d914d03..d574349 100644
  
          if startup_session is not None:
              self.add_tabs_from_session(startup_session)
-@@ -1820,6 +1822,7 @@ def layout_tab_bar(self) -> None:
+@@ -1820,6 +1822,7 @@ class TabManager:  # {{{
          # set tab_bar_should_be_visible so that tab_bar.layout() gets correct dimensions
          self.mark_tab_bar_dirty()
          self.tab_bar.layout()
@@ -453,7 +565,7 @@ index d914d03..d574349 100644
  
      @property
      def any_window(self) -> Window | None:
-@@ -1842,6 +1845,7 @@ def update_tab_bar_data(self) -> None:
+@@ -1842,6 +1845,7 @@ class TabManager:  # {{{
          if self.tab_bar.update(self.tab_bar_data):
              for tab in self.tabs:
                  tab.relayout_borders()
@@ -461,7 +573,7 @@ index d914d03..d574349 100644
  
      def title_changed(self, tab: Tab) -> None:
          self.mark_tab_bar_dirty()
-@@ -2708,6 +2712,7 @@ def destroy(self, close_event: CloseEvent | None = None) -> None:
+@@ -2708,6 +2712,7 @@ class TabManager:  # {{{
          self.sync_os_window_docks()
          for t in self:
              t.destroy(close_event)
@@ -469,3 +581,35 @@ index d914d03..d574349 100644
          self.tab_bar.destroy()
          del self.tab_bar
          del self.tabs
+diff --git a/kitty/window_title_bar.py b/kitty/window_title_bar.py
+index 7202868..c942229 100644
+--- a/kitty/window_title_bar.py
++++ b/kitty/window_title_bar.py
+@@ -11,6 +11,7 @@ from .fast_data_types import (
+     Screen,
+     get_options,
+ )
++from .kitilix_ui import CLOSE_CELLS, draw_close_button
+ from .rgb import color_as_sgr, color_from_int, to_color
+ from .tab_bar import draw_attributed_string, safe_builtins
+ from .types import WindowGeometry, run_once
+@@ -181,10 +182,16 @@ class WindowTitleBarScreen:
+         align = opts.window_title_bar_align
+         s.erase_in_line(2, False)
+         draw_attributed_string((title_str := str(title)), s)
+-        title_len = s.cursor.x
+-        if align != 'left' and (pad := max(0, (s.columns - title_len) // (2 if align == 'center' else 1))):
++        title_width = s.columns - CLOSE_CELLS
++        title_len = min(s.cursor.x, title_width)
++        if s.cursor.x > title_width:
++            s.cursor.x = title_width - 1
++            s.cursor.fg, s.cursor.bg = fg, bg
++            s.draw('…')
++        if align != 'left' and (pad := (title_width - title_len) // (2 if align == 'center' else 1)):
+             s.cursor.x = 0
+             s.insert_characters(pad)
+             s.cursor.x = 0
+             s.erase_characters(pad)
+-        return title_str
++        draw_close_button(s, title_width, color_as_int(bg_color))
++        return title_str or ' '

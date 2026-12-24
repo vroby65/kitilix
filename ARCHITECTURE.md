@@ -37,15 +37,25 @@ punto d'ingresso per la gestione delle sessioni.
 
 ## Componenti
 
-- `patches/kitty.patch` aggiunge la prima riga alla barra delle schede
-  orizzontale, riserva la regione della sidebar e instrada solo il mouse
-  su queste aree. Il renderer carica la sidebar tramite la stessa API
-  di celle usata dalle schede. Le schede, i divisori e le finestre
-  interne usano le normali azioni e i normali layout di Kitty.
+- `patches/kitty.patch` riserva due righe per la toolbar sopra le schede
+  e usa il renderer multicella di Kitty per ingrandire le icone. Instrada
+  i clic della toolbar, della sidebar e delle × di schede e pannelli.
+  La sidebar usa la stessa API di celle delle schede. Le chiusure, i
+  divisori e le finestre interne usano le azioni e i layout di Kitty.
 - `src/kitilix_ui.py` gestisce la barra, i menu, i metadati e gli eventi
   della sidebar. `src/kitilix_watch.py` la invalida sugli eventi di
   titolo, directory e comando. I metadati si leggono per le righe
   visibili. Il tooltip usa un timer a scatto singolo.
+- `src/kitilix_menu.py` apre il menu contestuale GTK3 in un processo del
+  Python di sistema. Le mappature del mouse richiamano il controller del
+  pannello cliccato. Il processo restituisce soltanto il comando tramite
+  un file anonimo; `Boss.monitor_pid` ne segnala la chiusura senza polling.
+  Copia e incolla usano le azioni native di Kitty; la selezione completa
+  collega gli estremi di cronologia e schermo e conserva lo scorrimento.
+  I due pulsanti in testa al popup riusano le azioni di divisione della
+  toolbar dopo aver attivato il pannello su cui è stato aperto il menu.
+  Il controller prepara le icone RGBA dai glifi della toolbar con i font
+  di Kitty; GTK le visualizza senza sostituirle con icone del tema.
 - `src/kitilix_session.py` salva i dati in JSON con sostituzione atomica
   e ricarica le strutture native di sessione. Gli ID serializzati
   ricollegano il layout Splits e le proporzioni alle nuove PTY.
