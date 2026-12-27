@@ -11,7 +11,7 @@ protocollo grafico.
 I pacchetti nativi sono nella [release DEB](https://github.com/vroby65/kitilix/releases/tag/v0.2.0-it-deb1): Ubuntu 24.04 / Mint 22.x (base Noble) e Debian 13, ciascuno per amd64 e arm64.
 
 ```bash
-sudo apt install ./kitilix_0.2.0-1~ubuntu24.04_amd64.deb
+sudo apt install ./kitilix_0.2.0-1.ubuntu24.04_amd64.deb
 kitilix
 ```
 

@@ -1,0 +1,29 @@
+name: Kitilix - Align release filenames
+on:
+  push:
+    branches: [release/deb-v0.2.0-it-assets]
+permissions:
+  contents: write
+jobs:
+  fix-checksums:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify published binaries and correct only release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v0.2.0-it-deb1
+        run: |
+          set -euo pipefail
+          mkdir published
+          gh release download "$TAG" --pattern '*.deb' --pattern SHA256SUMS --dir published
+          cd published
+          test "$(find . -maxdepth 1 -name '*.deb' | wc -l)" -eq 4
+          sed 's/0\.2\.0-1~/0.2.0-1./g' SHA256SUMS > original-checksums
+          sha256sum -c original-checksums
+          sha256sum ./*.deb > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+          gh release edit "$TAG" --notes-file ../packaging/release-deb.md

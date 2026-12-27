@@ -79,7 +79,7 @@ Description: Terminale X11 con schede e pannelli
  Kitilix integra il motore grafico di Kitty con toolbar, schede,
  pannelli ridimensionabili, miniature e ripristino del layout.
 CONTROL
-output="$root/dist/kitilix_${version}_${arch}.deb"
+output="$root/dist/kitilix_0.2.0-1.${target}_${arch}.deb"
 dpkg-deb --root-owner-group -Zxz --build "$pkg" "$output"
 dpkg-deb --info "$output"
 printf '%s\n' "$output"

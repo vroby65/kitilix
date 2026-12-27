@@ -155,7 +155,7 @@ jobs:
           test "$(find . -maxdepth 1 -name '*.deb' | wc -l)" -eq 4
           for distro in ubuntu24.04 debian13; do
             for arch in amd64 arm64; do
-              file="kitilix_0.2.0-1~${distro}_${arch}.deb"
+              file="kitilix_0.2.0-1.${distro}_${arch}.deb"
               test -s "$file"
               test "$(dpkg-deb -f "$file" Architecture)" = "$arch"
             done
