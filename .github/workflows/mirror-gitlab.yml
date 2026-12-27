@@ -1,0 +1,39 @@
+name: Mirror to GitLab
+
+on:
+  push:
+  create:
+  delete:
+  workflow_dispatch:
+  schedule:
+    - cron: '17,47 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitlab-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Synchronize branches and tags
+        env:
+          GITLAB_MIRROR_SSH_KEY: ${{ secrets.GITLAB_MIRROR_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GITLAB_MIRROR_SSH_KEY"
+          key="$RUNNER_TEMP/gitlab-mirror-key"
+          known_hosts="$RUNNER_TEMP/gitlab-mirror-known-hosts"
+          trap 'rm -f "$key" "$known_hosts"' EXIT
+          umask 077
+          printf '%s\n' "$GITLAB_MIRROR_SSH_KEY" > "$key"
+          printf '%s\n' 'gitlab.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf' > "$known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known_hosts"
+          git clone --bare "https://github.com/$GITHUB_REPOSITORY.git" mirror.git
+          git -C mirror.git push --prune "git@gitlab.com:$GITHUB_REPOSITORY.git" \
+            '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
