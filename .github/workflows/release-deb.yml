@@ -48,9 +48,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Validate and build
         run: |
-          git diff --check
+          cd "$GITHUB_WORKSPACE"
+          git -c safe.directory="$PWD" diff --check HEAD^ HEAD
           shellcheck package-deb.sh
           desktop-file-validate packaging/kitilix.desktop
           test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
@@ -100,6 +102,7 @@ jobs:
           path: dist
       - name: Install package and inspect dependencies
         run: |
+          cd "$GITHUB_WORKSPACE"
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./dist/*.deb
           dpkg -s kitilix
           kitilix --help
@@ -120,7 +123,7 @@ jobs:
           KITILIX_TEST_KITTEN: /usr/lib/kitilix/engine/kitty/launcher/kitten
           KITILIX_TEST_SKIP_BUILD: '1'
           LIBGL_ALWAYS_SOFTWARE: '1'
-        run: ./tests/run-x11.sh
+        run: cd "$GITHUB_WORKSPACE" && ./tests/run-x11.sh
       - name: Remove package
         run: |
           apt-get remove -y kitilix
@@ -148,7 +151,7 @@ jobs:
           TAG: v0.2.0-it-deb1
         run: |
           set -euo pipefail
-          cd release
+          cd "$GITHUB_WORKSPACE/release"
           test "$(find . -maxdepth 1 -name '*.deb' | wc -l)" -eq 4
           for distro in ubuntu24.04 debian13; do
             for arch in amd64 arm64; do
