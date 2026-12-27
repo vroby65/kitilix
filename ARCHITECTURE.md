@@ -107,3 +107,7 @@ All’avvio l’ELF estrae i componenti in una directory con permessi
 `0700` e lancia `run.sh` da lì. Il launcher attende Kitty e rimuove
 la directory quando termina. Preferenze, layout e modifiche
 personali usano lo stesso profilo XDG dell’avvio in sviluppo.
+
+## Pacchetti DEB
+
+`package-deb.sh` usa il profilo portatile del motore e lo staging con Python di sistema. Il runtime installato in `/usr/lib/kitilix` non viene estratto in /tmp: `/usr/bin/kitilix` esegue il launcher nativo e `dpkg-shlibdeps` determina le dipendenze delle librerie. I pacchetti sono compilati sul sistema e sull'architettura di destinazione, mantenendo Kitty separato. La suite X11 può collaudare un pacchetto installato tramite `KITILIX_TEST_SKIP_BUILD=1`, `KITILIX_TEST_KITTEN` e `KITILIX_TEST_LAUNCHER`.

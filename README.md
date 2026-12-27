@@ -6,6 +6,17 @@ Kitilix è un terminale Linux con barra strumenti, schede e pannelli nella stess
 finestra di Kitty. Usa Kitty 0.51.0 per rendering OpenGL, PTY, input e
 protocollo grafico.
 
+## Pacchetti Debian, Ubuntu e Mint
+
+I pacchetti nativi sono nella [release DEB](https://github.com/vroby65/kitilix/releases/tag/v0.2.0-it-deb1): Ubuntu 24.04 / Mint 22.x (base Noble) e Debian 13, ciascuno per amd64 e arm64.
+
+```bash
+sudo apt install ./kitilix_0.2.0-1~ubuntu24.04_amd64.deb
+kitilix
+```
+
+Scegli il file relativo al tuo sistema e alla tua architettura. Il pacchetto usa le librerie di sistema e installa anche la voce di menu. Per rimuoverlo: `sudo apt remove kitilix`. Le impostazioni utente restano intatte. La build nativa si genera su Ubuntu 24.04 (anche Mint 22.x) con `./package-deb.sh ubuntu24.04`, oppure su Debian 13 con `./package-deb.sh debian13`. Oltre alle dipendenze di compilazione sottostanti servono `dpkg-dev` e `binutils`.
+
 ## Eseguibile Linux
 
 Scarica [kitilix-linux-x86_64-it](https://github.com/vroby65/kitilix/releases/download/v0.2.0-it/kitilix-linux-x86_64-it)

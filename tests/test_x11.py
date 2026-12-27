@@ -14,7 +14,7 @@ from time import monotonic, sleep
 from PIL import Image, ImageChops, ImageDraw, ImageGrab
 
 ROOT = Path(__file__).resolve().parents[1]
-KITTEN = ROOT / ".build/engine/kitty/launcher/kitten"
+KITTEN = Path(os.environ.get("KITILIX_TEST_KITTEN", ROOT / ".build/engine/kitty/launcher/kitten")).resolve()
 LAUNCHER = Path(os.environ.get("KITILIX_TEST_LAUNCHER", ROOT / "run.sh")).resolve()
 
 

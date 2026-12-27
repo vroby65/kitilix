@@ -1,0 +1,169 @@
+name: Kitilix - Debian packages
+on:
+  push:
+    branches: [release/deb-v0.2.0-it]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kitilix-deb-v0.2.0-it
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/release/deb-v0.2.0-it'
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [ubuntu24.04, debian13]
+        arch: [amd64, arm64]
+        include:
+          - distro: ubuntu24.04
+            image: ubuntu:24.04
+          - distro: debian13
+            image: debian:13
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential curl xz-utils patch pkg-config python3-dev \
+            libharfbuzz-dev libfontconfig-dev libfreetype-dev libpng-dev liblcms2-dev \
+            libxxhash-dev libssl-dev zlib1g-dev libcairo2-dev libpixman-1-dev \
+            libdbus-1-dev libx11-xcb-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxinerama-dev libxkbcommon-x11-dev libgl-dev libegl-dev \
+            dpkg-dev binutils shellcheck desktop-file-utils
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate and build
+        run: |
+          git diff --check
+          shellcheck package-deb.sh
+          desktop-file-validate packaging/kitilix.desktop
+          test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
+          ./package-deb.sh "${{ matrix.distro }}"
+          deb=$(find dist -maxdepth 1 -name '*.deb' -print)
+          test "$(dpkg-deb -f "$deb" Architecture)" = "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.distro }}-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  test:
+    needs: build
+    if: github.ref == 'refs/heads/release/deb-v0.2.0-it'
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [ubuntu24.04, debian13]
+        arch: [amd64, arm64]
+        include:
+          - distro: ubuntu24.04
+            image: ubuntu:24.04
+          - distro: debian13
+            image: debian:13
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare clean test image
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb-${{ matrix.distro }}-${{ matrix.arch }}
+          path: dist
+      - name: Install package and inspect dependencies
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./dist/*.deb
+          dpkg -s kitilix
+          kitilix --help
+          while IFS= read -r -d '' file; do
+            if ldd "$file" 2>/dev/null | grep 'not found'; then
+              echo "Missing shared library in $file" >&2
+              exit 1
+            fi
+          done < <(find /usr/lib/kitilix/engine -type f \( -name '*.so*' -o -perm /111 \) -print0)
+      - name: Install X11 test tools
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xvfb xauth xdotool xclip x11-utils x11-xkb-utils python3-pil \
+            fonts-dejavu-core dbus-x11
+      - name: Run existing X11 suite on installed Kitilix
+        env:
+          KITILIX_TEST_LAUNCHER: /usr/bin/kitilix
+          KITILIX_TEST_KITTEN: /usr/lib/kitilix/engine/kitty/launcher/kitten
+          KITILIX_TEST_SKIP_BUILD: '1'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: ./tests/run-x11.sh
+      - name: Remove package
+        run: |
+          apt-get remove -y kitilix
+          test ! -e /usr/bin/kitilix
+          test ! -e /usr/lib/kitilix/run.sh
+
+  publish:
+    needs: [build, test]
+    if: github.ref == 'refs/heads/release/deb-v0.2.0-it'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deb-*
+          merge-multiple: true
+          path: release
+      - name: Verify all packages and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v0.2.0-it-deb1
+        run: |
+          set -euo pipefail
+          cd release
+          test "$(find . -maxdepth 1 -name '*.deb' | wc -l)" -eq 4
+          for distro in ubuntu24.04 debian13; do
+            for arch in amd64 arm64; do
+              file="kitilix_0.2.0-1~${distro}_${arch}.deb"
+              test -s "$file"
+              test "$(dpkg-deb -f "$file" Architecture)" = "$arch"
+            done
+          done
+          sha256sum ./*.deb > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          gh release create "$TAG" ./*.deb SHA256SUMS \
+            --target "$GITHUB_SHA" --title "Kitilix v0.2.0 Italiano - Debian, Ubuntu e Mint" \
+            --notes-file ../packaging/release-deb.md --draft
+          gh release edit "$TAG" --draft=false --latest

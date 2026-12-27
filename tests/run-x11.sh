@@ -3,7 +3,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$root"
 case "${1:-all}" in all|gui|images) ;; *) printf 'Uso: %s [all|gui|images]\n' "$0" >&2; exit 2 ;; esac
-./build.sh
+if [[ ${KITILIX_TEST_SKIP_BUILD:-0} != 1 ]]; then ./build.sh; fi
 mkdir -p .build/tmp
 export TMPDIR="$root/.build/tmp"
 # The tests use their own X11 display and use a private socket only while running.
