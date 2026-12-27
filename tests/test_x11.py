@@ -158,6 +158,13 @@ class App:
         count = len(self.active_tab()["windows"])
         self.toolbar("menu")
         self.pane_count(count + 1)
+        # A pane can exist before the ask kitten has entered its input loop.
+        # This is particularly visible on fast CI machines after a resize.
+        def menu_ready():
+            pane = self.active_pane()
+            return pane and "Preferenze" in self.contents(pane["id"])
+        wait_for(menu_ready, "Menu della sessione pronto")
+        sleep(0.20)
         self.key(key)
 
     def shot(self, name, pane_id=None):
